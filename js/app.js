@@ -1,5 +1,6 @@
 import * as store from './store.js';
 import * as api from './api.js';
+import { unzip, readTrakt, mergeImport } from './importer.js';
 import { GENRES, keyOf, today, plusDays, aired, episodes, isWatched, hasWatched, setWatched, nextEp, category, progress, upNext, thisWeek, seedsFrom, rank } from './logic.js';
 
 const $ = s => document.querySelector(s), view = $('#view'), nav = $('#nav'), sheetEl = $('#sheet'), toastEl = $('#toast');
@@ -54,6 +55,8 @@ const slim = ({ names, ...t }) => t;
 function mergeDetails(d) {
   const old = S().titles[keyOf(d)];
   if (old) Object.assign(old, slim(d));
+  const v = S().votes[keyOf(d)];
+  if (v && !v.genres.length) v.genres = d.genres; // imported ratings arrive without genres
 }
 async function add(item) {
   const k = keyOf(item);
@@ -64,13 +67,15 @@ async function add(item) {
   if (item.type === 'tv' && !item.seasons || !item.where) await refresh(S().titles[k]);
 }
 const refresh = async t => { try { mergeDetails(await api.details(t.type, t.id, S().region, { fresh: true })); save(); } catch { /* keep what we have; it tries again next time */ } };
-let refreshing = false;
+let refreshing = false, again = false;
 async function refreshAll(force) {
-  if (refreshing || !store.getKey()) return;
-  refreshing = true;
+  if (!store.getKey()) return;
+  if (refreshing) { again = true; return; }
+  refreshing = true; again = false;
   const H = 36e5, stale = Object.values(S().titles).filter(t => force || Date.now() - (t.refreshed || 0) > (category(t) === 'watched' ? 168 : 12) * H);
   await api.pool(stale.map(t => () => refresh(t)));
   refreshing = false;
+  if (again) refreshAll();
   if (stale.length && ['up', 'list'].includes(route().name)) render(true);
 }
 const snapshot = t => { const k = keyOf(t), old = structuredClone(t); return () => { S().titles[k] = old; }; };
@@ -196,6 +201,7 @@ const screens = {
 
   settings() {
     view.innerHTML = `${backBtn}<h1>Settings</h1><h2>Backup</h2><p class="mut">A backup is a small file with your lists and thumbs. It doesn't include your key.</p><button class="btn" ${act('backup')}>Save a backup</button><button class="btn" ${act('restore')}>Bring back a backup</button><input type="file" id="file" accept=".json,application/json" hidden>
+      <h2>Bring over from another app</h2><p class="mut">Choose the file you downloaded from Trakt. It adds to your lists and doesn't erase anything.</p><button class="btn" ${act('import')}>Choose my Trakt file</button><input type="file" id="trakt" accept=".zip,.json,application/zip,application/json" multiple hidden>
       <label for="region">Show streaming apps for</label><select class="in" id="region">${Object.entries(REGIONS).map(([c, n]) => `<option value="${c}" ${c === S().region ? 'selected' : ''}>${n}</option>`).join('')}</select>
       <h2>TMDB key</h2>${store.getKey() ? '<p class="mut">Your key is saved. Paste a new one only if you need to change it.</p>' : ''}${keyForm()}
       <h2>Credits</h2><div class="credit"><img src="icons/tmdb.svg" alt="TMDB logo"><p class="mut">This product uses the TMDB API but is not endorsed or certified by TMDB. Streaming information comes from JustWatch.</p></div>`;
@@ -346,6 +352,7 @@ const actions = {
     const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 6e4);
   },
   restore: () => $('#file').click(),
+  import: () => $('#trakt').click(),
 };
 document.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (el) actions[el.dataset.act]?.(el.dataset, el); });
 
@@ -356,6 +363,26 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', async e => {
   if (e.target.id === 'region') { S().region = e.target.value; save(); found = []; query = ''; detail = null; toast('Updating your list...'); refreshAll(true); }
+  if (e.target.id === 'trakt' && e.target.files.length) {
+    const picked = [...e.target.files]; e.target.value = '';
+    toast('Reading your file...');
+    let got = null;
+    try {
+      const files = [];
+      for (const f of picked) files.push(...(/\.zip$/i.test(f.name) ? await unzip(await f.arrayBuffer()) : [{ name: f.name, text: await f.text() }]));
+      got = readTrakt(files);
+    } catch { /* reported below */ }
+    const shows = got && Object.values(got.titles).filter(t => t.type === 'tv').length, films = got && Object.keys(got.titles).length - shows;
+    if (!shows && !films) { toast("I couldn't find any shows or movies in that file."); return; }
+    toastEl.classList.remove('on');
+    const missed = got.noId.length ? ` ${got.noId.length} couldn't be matched, so you'd need to add those yourself: ${got.noId.slice(0, 8).join(', ')}${got.noId.length > 8 ? ' and more' : ''}.` : '';
+    if (await ask('Add these to your lists?', `I found ${shows} show${shows === 1 ? '' : 's'} and ${films} movie${films === 1 ? '' : 's'}.${missed}`, ['Add them', 'Cancel']) !== 0) return;
+    const old = structuredClone(S()), n = mergeImport(S(), got);
+    if (!store.save()) { store.replace(old); toast("Your phone wouldn't save that. Its storage may be full."); return; }
+    listTab = 'watching'; go('list');
+    toast(`Added ${n.tv} shows and ${n.movie} movies. Posters are loading.`, () => store.replace(old));
+    refreshAll();
+  }
   if (e.target.id === 'file' && e.target.files[0]) {
     let next = null; try { next = store.clean(JSON.parse(await e.target.files[0].text())); } catch { /* reported below */ }
     e.target.value = '';
