@@ -1,6 +1,6 @@
 import * as store from './store.js';
 import * as api from './api.js';
-import { unzip, readTrakt, mergeImport } from './importer.js';
+import { unzip, readTrakt, mergeImport, readList, bestMatch, markFrom } from './importer.js';
 import { GENRES, keyOf, today, plusDays, aired, episodes, isWatched, hasWatched, setWatched, nextEp, category, progress, upNext, thisWeek, seedsFrom, rank } from './logic.js';
 
 const $ = s => document.querySelector(s), view = $('#view'), nav = $('#nav'), sheetEl = $('#sheet'), toastEl = $('#toast');
@@ -66,7 +66,7 @@ async function add(item) {
   toast(`Added ${item.title}`, () => { delete S().titles[k]; });
   if (item.type === 'tv' && !item.seasons || !item.where) await refresh(S().titles[k]);
 }
-const refresh = async t => { try { mergeDetails(await api.details(t.type, t.id, S().region, { fresh: true })); save(); } catch { /* keep what we have; it tries again next time */ } };
+const refresh = async t => { try { mergeDetails(await api.details(t.type, t.id, S().region, { fresh: true, known: t.seasons })); save(); } catch { /* keep what we have; it tries again next time */ } };
 let refreshing = false, again = false;
 async function refreshAll(force) {
   if (!store.getKey()) return;
@@ -109,7 +109,7 @@ function render(keep) {
     return;
   }
   nav.hidden = false;
-  const tab = r.name === 't' ? current.tab : r.name === 'start' ? 'foryou' : r.name === 'settings' ? 'list' : r.name;
+  const tab = r.name === 't' ? current.tab : r.name === 'start' ? 'foryou' : ['settings', 'paste'].includes(r.name) ? 'list' : r.name;
   nav.innerHTML = TABS.map(([h, i, l]) => `<a href="#/${h}" ${h === tab ? 'aria-current="page"' : ''}>${icon(i)}${l}</a>`).join('');
   current.tab = tab || 'up';
   (screens[r.name] || screens.up)(() => my === token, r, keep);
@@ -199,15 +199,33 @@ const screens = {
     } catch (e) { if (live() && !detail) view.innerHTML = backBtn + errBox(e); }
   },
 
+  paste() {
+    if (pasted) { drawPasted(); return; }
+    view.innerHTML = `${backBtn}<h1>Paste a list</h1><p>Press and hold in the box, then tap Paste.</p><textarea class="in" id="list" rows="7" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Your list" placeholder="The Bear (2022) next S5E1"></textarea><button class="btn hot" ${act('readList')}>Find my shows</button>`;
+  },
+
   settings() {
     view.innerHTML = `${backBtn}<h1>Settings</h1><h2>Backup</h2><p class="mut">A backup is a small file with your lists and thumbs. It doesn't include your key.</p><button class="btn" ${act('backup')}>Save a backup</button><button class="btn" ${act('restore')}>Bring back a backup</button><input type="file" id="file" accept=".json,application/json" hidden>
-      <h2>Bring over from another app</h2><p class="mut">Choose the file you downloaded from Trakt. It adds to your lists and doesn't erase anything.</p><button class="btn" ${act('import')}>Choose my Trakt file</button><input type="file" id="trakt" accept=".zip,.json,application/zip,application/json" multiple hidden>
+      <h2>Bring over from another app</h2><button class="btn" ${act('go', { to: 'paste' })}>Paste a list of shows</button><p class="mut">Or, if you use Trakt, choose the file you downloaded from it. It adds to your lists and doesn't erase anything.</p><button class="btn" ${act('import')}>Choose my Trakt file</button><input type="file" id="trakt" accept=".zip,.json,application/zip,application/json" multiple hidden>
       <label for="region">Show streaming apps for</label><select class="in" id="region">${Object.entries(REGIONS).map(([c, n]) => `<option value="${c}" ${c === S().region ? 'selected' : ''}>${n}</option>`).join('')}</select>
       <h2>TMDB key</h2>${store.getKey() ? '<p class="mut">Your key is saved. Paste a new one only if you need to change it.</p>' : ''}${keyForm()}
       <h2>Credits</h2><div class="credit"><img src="icons/tmdb.svg" alt="TMDB logo"><p class="mut">This product uses the TMDB API but is not endorsed or certified by TMDB. Streaming information comes from JustWatch.</p></div>`;
   },
 };
 const backBtn = `<button class="back" ${act('back')}>${icon('back')}Back</button>`;
+
+let pasted = null; // [{ want, match, pick }], where pick is next, all, none or skip
+function drawPasted() {
+  const n = pasted.filter(x => x.match && x.pick !== 'skip').length, lost = pasted.filter(x => !x.match);
+  view.innerHTML = `${backBtn}<h1>Check your list</h1><p>Make sure these are the right shows. Tap a button to change where you are.</p>`
+    + pasted.map((x, i) => {
+      if (!x.match) return '';
+      const opts = [...(x.want.next ? [['next', `Next: ${epName(x.want.next).toLowerCase()}`]] : []), ['none', x.match.type === 'tv' ? 'Not started' : 'Not watched'], ['all', x.match.type === 'tv' ? 'Seen it all' : 'Watched'], ['skip', "Don't add"]];
+      return `<div class="r" style="display:block"><div class="open" style="margin-bottom:10px">${poster(x.match)}<span class="g"><b>${esc(x.match.title)}</b>${year(x.match) || 'No date yet'}</span></div><div class="chips" style="margin:0">${opts.map(([id, l]) => `<button style="background:var(--line)" aria-pressed="${x.pick === id}" ${act('pick', { i, id })}>${l}</button>`).join('')}</div></div>`;
+    }).join('')
+    + (lost.length ? `<p>I couldn't find these, so search for them yourself: ${esc(lost.map(x => x.want.title).join(', '))}</p>` : '')
+    + `<button class="btn hot" ${act('addPasted')} ${n ? '' : 'disabled'}>Add ${n} to my lists</button><button class="btn" ${act('dropPasted')}>Start over</button>`;
+}
 
 function foundRow(t) {
   const on = !!S().titles[keyOf(t)];
@@ -350,6 +368,40 @@ const actions = {
       try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
     }
     const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 6e4);
+  },
+  async readList(d, el) {
+    const want = readList($('#list').value);
+    if (!want.length) { toast('Paste your list in the box first.'); return; }
+    el.disabled = true; el.textContent = 'Looking them up...';
+    try {
+      const got = await api.pool(want.map(w => async () => ({ want: w, match: bestMatch(w, await api.find(w)), pick: w.next ? 'next' : w.all ? 'all' : 'none' })));
+      pasted = got; if (route().name === 'paste') { drawPasted(); scrollTo(0, 0); }
+    } catch (e) { toast(errText(e)); el.disabled = false; el.textContent = 'Find my shows'; }
+  },
+  pick(d) { pasted[d.i].pick = d.id; const x = scrollY; drawPasted(); scrollTo(0, x); },
+  dropPasted() { pasted = null; render(); },
+  async addPasted(d, el) {
+    const list = pasted.filter(x => x.match && x.pick !== 'skip'), old = structuredClone(S()), failed = [], now = Date.now();
+    let done = 0;
+    view.querySelectorAll('button').forEach(b => { b.disabled = true; });
+    el.textContent = `Adding 0 of ${list.length}...`;
+    await api.pool(list.map((x, i) => async () => {
+      const k = keyOf(x.match);
+      try {
+        const info = await api.details(x.match.type, x.match.id, S().region), t = S().titles[k] ||= { added: now - i, touched: 0, ...(x.match.type === 'tv' ? { w: {} } : {}) };
+        Object.assign(t, slim(info));
+        if (t.type === 'movie') { if (x.pick === 'all') t.done = true; }
+        else if (x.pick !== 'none') { t.started = true; markFrom(episodes(t), x.pick === 'next' ? x.want.next : null, aired).forEach(e => setWatched(t, e.s, e.e, true)); }
+        if (x.pick !== 'none') t.touched = now - i; // keeps the order of the list
+        if (x.want.vote && !S().votes[k]) S().votes[k] = { id: t.id, type: t.type, title: t.title, genres: t.genres, v: x.want.vote, at: now };
+      } catch { failed.push(x); }
+      el.textContent = `Adding ${++done} of ${list.length}...`;
+    }), 3);
+    if (!store.save()) { store.replace(old); toast("Your phone wouldn't save that. Its storage may be full."); drawPasted(); return; }
+    pasted = failed.length ? failed : null;
+    if (failed.length) { if (route().name === 'paste') drawPasted(); toast(`${failed.length} didn't load. Tap Add to try again.`); return; }
+    listTab = 'watching'; if (route().name === 'paste') go('up');
+    toast(`Added ${list.length} to your lists`, () => store.replace(old));
   },
   restore: () => $('#file').click(),
   import: () => $('#trakt').click(),

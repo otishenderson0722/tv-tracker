@@ -73,3 +73,31 @@ export function mergeImport(state, { titles, votes }) {
   for (const [k, v] of Object.entries(votes)) state.votes[k] ||= { ...v, genres: state.titles[k]?.genres || [] };
   return n;
 }
+
+// Reads one show or movie per line, such as "The Bear (2022) next S5E1 liked".
+export function readList(text) {
+  const out = [];
+  for (const raw of text.split(/\r?\n/)) {
+    let s = raw.replace(/[\u200b\ufeff]/g, '').replace(/^\s*[-•*]\s*/, '').trim(), m;
+    if (!s) continue;
+    const x = { type: 'tv' };
+    for (;;) {
+      if ((m = /\s+(liked|disliked)$/i.exec(s))) x.vote = m[1].toLowerCase() === 'liked' ? 1 : -1;
+      else if ((m = /\s+next\s+S(\d+)\s*E(\d+)$/i.exec(s))) x.next = { s: +m[1], e: +m[2] };
+      else if ((m = /\s+(movie|watched)$/i.exec(s)) && /\(\d{4}\)/.test(s)) m[1].toLowerCase() === 'movie' ? x.type = 'movie' : x.all = true;
+      else break;
+      s = s.slice(0, m.index);
+    }
+    if ((m = /\s*\((\d{4})\)$/.exec(s))) { x.year = m[1]; s = s.slice(0, m.index); }
+    if (s) out.push({ ...x, title: s.trim() });
+  }
+  return out;
+}
+const plain = s => s.normalize('NFKD').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]/g, '');
+// Prefers the same name and year, then the same name, then the database's own best guess.
+export const bestMatch = (want, results) => {
+  const same = results.filter(r => plain(r.title) === plain(want.title));
+  return same.find(r => r.date.slice(0, 4) === want.year) || same[0] || results[0] || null;
+};
+// Which episodes to mark: everything out before the next one, or everything out.
+export const markFrom = (eps, next, isOut) => eps.filter(x => isOut(x.d) && (!next || x.s < next.s || (x.s === next.s && x.e < next.e)));

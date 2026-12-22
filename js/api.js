@@ -51,13 +51,22 @@ export async function search(q, signal) {
 }
 export const whereFor = async (t, region) => where(await get(`/${t.type}/${t.id}/watch/providers`), region, t.date);
 
-export async function details(type, id, region, opts) {
+export async function find(want) {
+  const year = want.year ? { [want.type === 'tv' ? 'first_air_date_year' : 'year']: want.year } : {};
+  const look = async extra => (await get(`/search/${want.type}`, { query: want.title, include_adult: 'false', ...extra })).results.map(r => item(r, want.type));
+  const hits = await look(year);
+  return hits.length || !want.year ? hits : look({});
+}
+
+// Pass the saved seasons as `known` to skip downloading older seasons that haven't changed.
+export async function details(type, id, region, { known, ...opts } = {}) {
   const d = await get(`/${type}/${id}`, { append_to_response: 'watch/providers' }, opts);
   const t = { ...item(d, type), overview: d.overview || '', where: where(d['watch/providers'], region, d.first_air_date || d.release_date), refreshed: Date.now() };
   if (type === 'movie') return { ...t, runtime: d.runtime || 0 };
   t.ended = d.status === 'Ended' || d.status === 'Canceled';
-  const nums = (d.seasons || []).map(s => s.season_number).filter(n => n > 0), names = {};
-  t.seasons = [];
+  const listed = (d.seasons || []).filter(s => s.season_number > 0), names = {};
+  t.seasons = listed.slice(0, -2).flatMap(s => (known || []).filter(k => k.n === s.season_number && k.eps.length === s.episode_count));
+  const have = new Set(t.seasons.map(s => s.n)), nums = listed.map(s => s.season_number).filter(n => !have.has(n));
   // TMDB allows up to 20 extras per request.
   for (let i = 0; i < nums.length; i += 20) {
     const part = nums.slice(i, i + 20), x = await get(`/tv/${id}`, { append_to_response: part.map(n => `season/${n}`).join(',') }, opts);
@@ -68,6 +77,7 @@ export async function details(type, id, region, opts) {
       for (const e of eps) names[`${n}/${e.episode_number}`] = e.name || '';
     }
   }
+  t.seasons.sort((a, b) => a.n - b.n);
   return { ...t, names };
 }
 export const recommendations = async t => (await get(`/${t.type}/${t.id}/recommendations`)).results.map(r => item(r, r.media_type || t.type));
