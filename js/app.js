@@ -33,9 +33,9 @@ const errText = e => ERR[e.kind] || 'Something went wrong. Please try again.';
 const errBox = e => `<p>${esc(errText(e))}</p><button class="btn" ${e.kind === 'key' ? act('go', { to: 'settings' }) : act('retry')}>${e.kind === 'key' ? 'Open Settings' : 'Try again'}</button>`;
 
 // ---------- small helpers for messages ----------
-let toastTimer, undoFn;
+let toastTimer, undoFn, toastAt = 0;
 function toast(msg, undo) {
-  undoFn = undo;
+  undoFn = undo; toastAt = Date.now();
   toastEl.innerHTML = `<span>${esc(msg)}</span>${undo ? `<button ${act('undo')}>Undo</button>` : ''}`;
   toastEl.classList.add('on'); clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toastEl.classList.remove('on'), 6000);
@@ -122,7 +122,7 @@ function installScreen() {
 }
 const keyForm = () => `<form id="keyform"><label for="tmdb">Your TMDB key</label><input class="in" id="tmdb" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Paste it here"><p id="keymsg" role="alert"></p><button class="btn hot">Save my key</button></form>`;
 function keyScreen() {
-  view.innerHTML = `<h1>Welcome</h1><p>Paste your free TMDB key to get started. You only do this once, and it stays on this phone.</p>${keyForm()}<p class="mut">Need the key? Open the <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">TMDB key page</a>, then copy the one called "API Key".</p>`;
+  view.innerHTML = `<h1>Welcome</h1><p>Paste your free TMDB key to get started. You only do this once, and it stays on this phone.</p>${keyForm()}<p class="mut">Need the key? Open the TMDB key page, then copy the code called "API Key".</p><a class="btn" href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">Open the TMDB key page</a>`;
 }
 
 const screens = {
@@ -460,7 +460,9 @@ document.addEventListener('submit', async e => {
 document.addEventListener('error', e => { if (e.target.closest?.('.po')) e.target.remove(); }, true);
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 addEventListener('scroll', () => { if (location.hash === lastHash) scrolls[lastHash] = scrollY; }, { passive: true });
-addEventListener('hashchange', () => { if (!/^#\/t\//.test(location.hash)) detail = null; else delete scrolls[location.hash]; if (sheetEl.open) sheetEl.close(); render(); lastHash = location.hash; });
+addEventListener('hashchange', () => { if (!/^#\/t\//.test(location.hash)) detail = null; else delete scrolls[location.hash]; if (sheetEl.open) sheetEl.close();
+  if (Date.now() - toastAt > 500) toastEl.classList.remove('on'); // an old message shouldn't cover the next screen
+  render(); lastHash = location.hash; });
 addEventListener('storage', e => { if (e.key === store.STORAGE_KEY) { store.load(); render(true); } });
 let day = today();
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { if (day !== today()) { day = today(); if (route().name === 'up') render(true); } refreshAll(); } });

@@ -33,8 +33,10 @@ const item = (r, type = r.media_type) => ({
   genres: slugs(type, r.genre_ids || (r.genres || []).map(g => g.id)),
 });
 
+// Plan names such as "Paramount Plus Essential" all mean the same app.
+const shortName = n => { const s = n.replace(/ with Ads$/i, '').trim(); return /^YouTube/i.test(s) ? s : s.replace(/ (Essential|Premium Plus|Premium|Standard|Basic)$/i, ''); };
 const tidy = list => {
-  const names = (list || []).map(p => p.provider_name.replace(/ (Standard|Basic)? ?with Ads$/i, '').trim());
+  const names = (list || []).map(p => shortName(p.provider_name));
   const main = names.filter(n => !/ (Amazon|Apple TV|Roku)( Premium)? Channel$/i.test(n));
   return [...new Set(main.length ? main : names)].slice(0, 3).join(', ');
 };
